@@ -270,8 +270,10 @@ Resources:
         MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1, HttpEndpoint: enabled }
         NetworkInterfaces: [{ DeviceIndex: 0, AssociatePublicIpAddress: false, Groups: [!Ref WorkerSg] }]
         BlockDeviceMappings: [{ DeviceName: /dev/sda1, Ebs: { VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true } }]
-  # The worker runs only in payment hours (the site's own payment-hours setting is the same 8am to 8pm New York):
-  # billed by the hour, so half the day off is half the server cost. Replaced automatically if it fails meanwhile.
+  # The worker runs around the clock (BK, Dec 2, 2026; it ran 7:45am to 8:15pm before), with a daily restart at
+  # 4:00am New York (WorkerOff, then WorkerOn at 4:05), the quietest hour for orders: the restart starts a fresh
+  # instance and picks up a newly approved release without anyone pressing anything. Payments are limited separately
+  # by the site's payment-hours setting. Replaced automatically if it fails meanwhile.
   WorkerGroup:
     Type: AWS::AutoScaling::AutoScalingGroup
     Condition: HasWorker
@@ -287,11 +289,11 @@ Resources:
   WorkerOn:
     Type: AWS::AutoScaling::ScheduledAction
     Condition: HasWorker
-    Properties: { AutoScalingGroupName: !Ref WorkerGroup, Recurrence: '45 7 * * *', TimeZone: America/New_York, MinSize: 1, MaxSize: 1, DesiredCapacity: 1 }
+    Properties: { AutoScalingGroupName: !Ref WorkerGroup, Recurrence: '5 4 * * *', TimeZone: America/New_York, MinSize: 1, MaxSize: 1, DesiredCapacity: 1 }
   WorkerOff:
     Type: AWS::AutoScaling::ScheduledAction
     Condition: HasWorker
-    Properties: { AutoScalingGroupName: !Ref WorkerGroup, Recurrence: '15 20 * * *', TimeZone: America/New_York, MinSize: 0, MaxSize: 1, DesiredCapacity: 0 }
+    Properties: { AutoScalingGroupName: !Ref WorkerGroup, Recurrence: '0 4 * * *', TimeZone: America/New_York, MinSize: 0, MaxSize: 1, DesiredCapacity: 0 }
 
   # ---------- worker releases: EC2 Image Builder, from the one commit BK approved (WorkerCommit) ----------
   # BK creates the secret's value himself: a fine-grained GitHub token with read-only "Contents" on
