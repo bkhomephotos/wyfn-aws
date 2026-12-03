@@ -7,8 +7,8 @@ import { approvalMatchesGrant, verifyGrant, verifyPasskeyApproval, type GrantCla
 // through the AWS console. A compromised site or worker can't raise any of them.
 //
 // Refuses, in this order: kill switch; bad, altered, expired or over-long grant; a test-mode grant on live cards; a
-// disabled card slot; a total over Wyoming's online maximum; an automatic grant over the automatic limit or in the
-// attended pilot; an approval that is not BK's passkey over exactly this payment, or that is reused; outside payment
+// disabled card slot; a total over Wyoming's online maximum; any automatic grant until the legal review
+// (UNATTENDED_FILING_CLEARED), and after it one over the automatic limit or in the attended pilot; an approval that is not BK's passkey over exactly this payment, or that is reused; outside payment
 // hours; a reused grant id; the hourly count or daily total reached. Only then: the card for that one slot.
 
 /** Wyoming e-files a license tax of at most $500; at 2.4% that is $512.00 at checkout. Nothing above is ever released. */
@@ -52,6 +52,14 @@ const nyParts = (now: Date) => {
   return { day: `${g('year')}-${g('month')}-${g('day')}`, hour: g('hour') === '24' ? '00' : g('hour'), minute: g('minute') };
 };
 
+/**
+ * Fully unattended filing (an automatic grant, with no passkey approval of that one payment) waits for BK's attorney's
+ * review of the delegated "I Certify" (BK, Dec 3, 2026: "Do not enable unattended filing pending legal review"). While
+ * false, this function refuses every automatic grant whatever the stored settings say, and "attended" must be true. A
+ * code change BK asks for, uploaded by him; the site has the same lock (config.ts UNATTENDED_FILING_CLEARED).
+ */
+export const UNATTENDED_FILING_CLEARED = false;
+
 /** The attended pilot's daily cap: a rule here, not only a setting (Fable, Dec 3, 2026). */
 export const PILOT_DAY_CENTS = 20_000;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -61,7 +69,7 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
  * false: the settings are pasted by hand (BK-SETUP 11), and a missing or misspelt "attended" or "hours" must never
  * read as off (Fable, Dec 3, 2026: a config without them released a card for an automatic grant at 3 AM).
  */
-export function configProblems(c: ReleaseConfig): string[] {
+export function configProblems(c: ReleaseConfig, unattendedCleared = UNATTENDED_FILING_CLEARED): string[] {
   const p: string[] = [];
   for (const k of ['killSwitch', 'attended', 'acceptTestGrants'] as const) if (typeof c[k] !== 'boolean') p.push(`${k} must be true or false`);
   if (c.hours !== null && !(c.hours && typeof c.hours === 'object' && HHMM.test(String(c.hours.start)) && HHMM.test(String(c.hours.end)) && c.hours.start < c.hours.end)) p.push('hours must be null or HH:MM with start before end');
@@ -69,6 +77,7 @@ export function configProblems(c: ReleaseConfig): string[] {
   if (!Array.isArray(c.passkeys)) p.push('passkeys must be a list');
   if (!c.rp || typeof c.rp.origin !== 'string' || typeof c.rp.rpId !== 'string') p.push('rp must name the origin and rpId');
   if (c.attended === true && c.perDayCents > PILOT_DAY_CENTS) p.push(`attended (the pilot) caps perDayCents at ${PILOT_DAY_CENTS}`);
+  if (!unattendedCleared && c.attended !== true) p.push('attended must be true until the legal review of unattended filing');
   if (!Number.isInteger(c.normalMaxCents) || c.normalMaxCents < 0 || c.normalMaxCents > AUTOMATIC_CEILING_CENTS) p.push('normalMaxCents out of range');
   if (!Number.isInteger(c.perHour) || c.perHour < 0 || c.perHour > 30) p.push('perHour out of range');
   if (!Number.isInteger(c.perDayCents) || c.perDayCents < 0 || c.perDayCents > 500_000) p.push('perDayCents out of range');
@@ -80,8 +89,16 @@ export function configProblems(c: ReleaseConfig): string[] {
  * `ready`: asked after every rule passed and before the ledger records anything, whether the card can actually be
  * handed over (its security code is there); its "no" refuses without using up the grant or the approval.
  */
-export async function decide(token: unknown, c: ReleaseConfig, ledger: Ledger, now: Date, ready: (slot: Slot) => Promise<string | null> = async () => null): Promise<Decision> {
-  const problems = configProblems(c);
+export async function decide(
+  token: unknown,
+  c: ReleaseConfig,
+  ledger: Ledger,
+  now: Date,
+  ready: (slot: Slot) => Promise<string | null> = async () => null,
+  /** Only tests pass true, to keep testing the rules that apply after the legal review. The handler never passes it. */
+  unattendedCleared = UNATTENDED_FILING_CLEARED,
+): Promise<Decision> {
+  const problems = configProblems(c, unattendedCleared);
   if (problems.length) return { ok: false, why: `release config invalid: ${problems.join('; ')}` };
   if (c.killSwitch) return { ok: false, why: 'kill switch is on' };
   const nowS = Math.floor(now.getTime() / 1000);
@@ -94,6 +111,7 @@ export async function decide(token: unknown, c: ReleaseConfig, ledger: Ledger, n
 
   let approvalId: string | null = null;
   if (g.authority === 'automatic') {
+    if (!unattendedCleared) return { ok: false, why: 'unattended filing waits for the legal review: every payment needs BK’s approval' };
     if (c.attended) return { ok: false, why: 'attended mode: every payment needs BK’s approval' };
     if (g.amountCents > c.normalMaxCents) return { ok: false, why: 'over the automatic limit without an approval' };
   } else {

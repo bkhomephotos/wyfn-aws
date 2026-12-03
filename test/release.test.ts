@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { configProblems, decide, MemoryLedger, type ReleaseConfig } from '../release/decide';
+import { configProblems, decide, MemoryLedger, UNATTENDED_FILING_CLEARED, type ReleaseConfig } from '../release/decide';
 import { approvalChallenge, signGrant, type ApprovalPayload, type GrantClaims, type SignedApproval } from '../release/grantSpec';
 import { matchRelease, parseAlert } from '../alerts/parse';
 
@@ -47,7 +47,8 @@ function approved(p: Partial<ApprovalPayload>, key = bk): SignedApproval {
 }
 
 const tok = (c: GrantClaims, key = site.privateKey) => signGrant(c, key);
-const run = (t: string, c = cfg(), l = new MemoryLedger(), at = NOW) => decide(t, c, l, at);
+// The rules as they stand after the legal review (automatic grants allowed); the lock itself has its own test.
+const run = (t: string, c = cfg(), l = new MemoryLedger(), at = NOW) => decide(t, c, l, at, undefined, true);
 
 test('grantSpec here is byte for byte the site’s (shared format)', () => {
   const here = readFileSync(new URL('../release/grantSpec.ts', import.meta.url));
@@ -119,8 +120,8 @@ test('hourly and daily caps are this account’s own', async () => {
   assert.deepEqual(await run(tok(claims()), c, l), { ok: false, why: 'hourly limit reached' });
   const later = new Date(NOW.getTime() + 3_600_000);
   const l2 = new MemoryLedger();
-  for (let i = 0; i < 3; i++) assert.equal((await decide(signGrant(claims({ iat: nowS + 3_600, exp: nowS + 3_890 }), site.privateKey), cfg({ perDayCents: 20_000 }), l2, later)).ok, true);
-  assert.deepEqual(await decide(signGrant(claims({ iat: nowS + 3_600, exp: nowS + 3_890 }), site.privateKey), cfg({ perDayCents: 20_000 }), l2, later), { ok: false, why: 'daily limit reached' });
+  for (let i = 0; i < 3; i++) assert.equal((await decide(signGrant(claims({ iat: nowS + 3_600, exp: nowS + 3_890 }), site.privateKey), cfg({ perDayCents: 20_000 }), l2, later, undefined, true)).ok, true);
+  assert.deepEqual(await decide(signGrant(claims({ iat: nowS + 3_600, exp: nowS + 3_890 }), site.privateKey), cfg({ perDayCents: 20_000 }), l2, later, undefined, true), { ok: false, why: 'daily limit reached' });
 });
 
 test('alert parser: a charge that matches a release here is matched; anything else is unmatched (kill switch)', () => {
@@ -144,16 +145,30 @@ test('settings pasted with a switch missing or misspelt refuse every grant; the 
     assert.equal(r.ok, false, JSON.stringify(broken));
     assert.match(r.ok ? '' : r.why, /^release config invalid/);
   }
-  assert.match(configProblems(cfg({ attended: true, perDayCents: 20_001 })).join(), /caps perDayCents at 20000/);
-  assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 20_000 })), []);
-  assert.deepEqual(configProblems(cfg({ hours: null })), [], 'null hours is a deliberate choice, not a missing one');
+  assert.match(configProblems(cfg({ attended: true, perDayCents: 20_001 }), true).join(), /caps perDayCents at 20000/);
+  assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 20_000 }), true), []);
+  assert.deepEqual(configProblems(cfg({ hours: null }), true), [], 'null hours is a deliberate choice, not a missing one');
 });
 
 test('a card that can’t be handed over (no security code session) is refused before the ledger: the grant stays unused', async () => {
   const ledger = new MemoryLedger();
   const c = claims({ jti: jti() });
-  const refused = await decide(tok(c), cfg(), ledger, NOW, async () => 'no security code session for chase: run card-session.sh');
+  const refused = await decide(tok(c), cfg(), ledger, NOW, async () => 'no security code session for chase: run card-session.sh', true);
   assert.deepEqual(refused, { ok: false, why: 'no security code session for chase: run card-session.sh' });
   assert.equal(ledger.jtis.size, 0, 'nothing recorded');
-  assert.equal((await decide(tok(c), cfg(), ledger, NOW)).ok, true, 'the same grant still works once the card is ready');
+  assert.equal((await decide(tok(c), cfg(), ledger, NOW, undefined, true)).ok, true, 'the same grant still works once the card is ready');
+});
+
+test('until the legal review, every automatic grant is refused and the settings must be attended (BK, Dec 3, 2026)', async () => {
+  assert.equal(UNATTENDED_FILING_CLEARED, false);
+  // The handler's call: no override. A $61.44 automatic grant with unattended settings is refused, settings and all.
+  const r1 = await decide(signGrant(claims(), site.privateKey), cfg(), new MemoryLedger(), NOW);
+  assert.equal(r1.ok, false);
+  assert.match(r1.ok ? '' : r1.why, /attended must be true until the legal review/);
+  // Attended settings: still no automatic grant.
+  const r2 = await decide(signGrant(claims(), site.privateKey), cfg({ attended: true, perDayCents: 20_000 }), new MemoryLedger(), NOW);
+  assert.equal(r2.ok, false);
+  assert.match(r2.ok ? '' : r2.why, /unattended filing waits for the legal review/);
+  assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 20_000 })), []);
+  assert.match(configProblems(cfg()).join(), /attended must be true/);
 });
