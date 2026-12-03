@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { decide, MemoryLedger, type ReleaseConfig } from '../release/decide';
+import { configProblems, decide, MemoryLedger, type ReleaseConfig } from '../release/decide';
 import { approvalChallenge, signGrant, type ApprovalPayload, type GrantClaims, type SignedApproval } from '../release/grantSpec';
 import { matchRelease, parseAlert } from '../alerts/parse';
 
@@ -87,7 +87,7 @@ test('refused: expired, altered, signed by another key, kill switch, test grant,
 
 test('the $65 automatic limit and the attended pilot hold here even if the site signs something else', async () => {
   assert.deepEqual(await run(tok(claims({ amountCents: 6_501, stateFeeCents: 6_357, processingFeeCents: 144 }))), { ok: false, why: 'over the automatic limit without an approval' });
-  assert.deepEqual(await run(tok(claims()), cfg({ attended: true })), { ok: false, why: 'attended mode: every payment needs BK’s approval' });
+  assert.deepEqual(await run(tok(claims()), cfg({ attended: true, perDayCents: 20_000 })), { ok: false, why: 'attended mode: every payment needs BK’s approval' });
   assert.deepEqual(await run(tok(claims({ amountCents: 51_300, stateFeeCents: 50_100, processingFeeCents: 1_200 }))), { ok: false, why: 'over Wyoming’s online maximum' });
   // A config that tries to raise the automatic limit is refused outright.
   assert.equal((await run(tok(claims()), cfg({ normalMaxCents: 10_000 }))).ok, false);
@@ -108,7 +108,7 @@ test('approvals that do not authorize the grant are refused here', async () => {
   assert.deepEqual(await run(tok(claims({ ...over, approval: approved({ scope: 'attended' }) }))), { ok: false, why: 'an over-limit payment needs an over-limit approval' });
   assert.deepEqual(await run(tok(claims({ ...over, approval: approved({ ref: 'WY-ZZZZZZZZ' }) }))), { ok: false, why: 'approval is for another filing' });
   // Attended pilot: a $61.44 payment with an attended approval goes.
-  assert.equal((await run(tok(claims({ authority: 'approval', approval: approved({ stateFeeCents: 6_000, processingFeeCents: 144, totalCents: 6_144, scope: 'attended' }) })), cfg({ attended: true }))).ok, true);
+  assert.equal((await run(tok(claims({ authority: 'approval', approval: approved({ stateFeeCents: 6_000, processingFeeCents: 144, totalCents: 6_144, scope: 'attended' }) })), cfg({ attended: true, perDayCents: 20_000 }))).ok, true);
 });
 
 test('hourly and daily caps are this account’s own', async () => {
@@ -136,4 +136,24 @@ test('alert parser: a charge that matches a release here is matched; anything el
   const unreadable = parseAlert('alerts@chase.com', 'Account notice', 'Something about your card.')!;
   assert.equal(matchRelease(unreadable, '2026-11-10T16:01:00Z', releases, last4, new Set()).matched, false);
   assert.equal(parseAlert('someone@example.com', 'x', 'A charge of $61.44 ending in 1111'), null, 'not an issuer: ignored');
+});
+
+test('settings pasted with a switch missing or misspelt refuse every grant; the pilot’s $200 a day is a rule', async () => {
+  for (const broken of [{ attended: undefined }, { killSwitch: undefined }, { hours: undefined }, { acceptTestGrants: 'no' }, { slots: { debit: { enabled: true } } }]) {
+    const r = await run(tok(claims({ jti: jti() })), cfg(broken as unknown as Partial<ReleaseConfig>));
+    assert.equal(r.ok, false, JSON.stringify(broken));
+    assert.match(r.ok ? '' : r.why, /^release config invalid/);
+  }
+  assert.match(configProblems(cfg({ attended: true, perDayCents: 20_001 })).join(), /caps perDayCents at 20000/);
+  assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 20_000 })), []);
+  assert.deepEqual(configProblems(cfg({ hours: null })), [], 'null hours is a deliberate choice, not a missing one');
+});
+
+test('a card that can’t be handed over (no security code session) is refused before the ledger: the grant stays unused', async () => {
+  const ledger = new MemoryLedger();
+  const c = claims({ jti: jti() });
+  const refused = await decide(tok(c), cfg(), ledger, NOW, async () => 'no security code session for chase: run card-session.sh');
+  assert.deepEqual(refused, { ok: false, why: 'no security code session for chase: run card-session.sh' });
+  assert.equal(ledger.jtis.size, 0, 'nothing recorded');
+  assert.equal((await decide(tok(c), cfg(), ledger, NOW)).ok, true, 'the same grant still works once the card is ready');
 });

@@ -1,4 +1,5 @@
 import { createPublicKey } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { decide, type Ledger, type ReleaseConfig } from './decide';
 import type { PasskeyKey, Slot } from './grantSpec';
 
@@ -25,12 +26,18 @@ interface CardSecret {
 
 const TABLE = process.env.LEDGER_TABLE ?? 'wyfn-release';
 
+/**
+ * The AWS SDK v3 that the Node.js 22 runtime provides, loaded with `require` (which honors the runtime's NODE_PATH,
+ * where Lambda keeps it; a bundled dynamic import() may not find it: Fable, Dec 3, 2026). Lazily, so tests of
+ * decide.ts never need it. In the CommonJS bundle `require` exists; under tsx (ESM) createRequire stands in.
+ */
+function sdk(name: string): Record<string, new (x?: unknown) => unknown> {
+  const req = typeof require === 'function' ? require : createRequire(import.meta.url);
+  return req(name) as Record<string, new (x?: unknown) => unknown>;
+}
+
 async function aws() {
-  // Present in the Lambda runtime; imported lazily so tests of decide.ts never need them.
-  const ddb = await import('@aws-sdk/client-dynamodb' as string);
-  const sm = await import('@aws-sdk/client-secrets-manager' as string);
-  const kms = await import('@aws-sdk/client-kms' as string);
-  return { ddb, sm, kms };
+  return { ddb: sdk('@aws-sdk/client-dynamodb'), sm: sdk('@aws-sdk/client-secrets-manager'), kms: sdk('@aws-sdk/client-kms') };
 }
 
 async function loadConfig(db: { send: (c: unknown) => Promise<unknown> }, ddb: Record<string, new (x: unknown) => unknown>): Promise<ReleaseConfig> {
@@ -71,9 +78,22 @@ function dynamoLedger(db: { send: (c: unknown) => Promise<unknown> }, ddb: Recor
 export async function handler(event: { grant?: unknown }): Promise<{ ok: boolean; why?: string; card?: CardSecret }> {
   const { ddb, sm } = await aws();
   const db = new ddb.DynamoDBClient({}) as { send: (c: unknown) => Promise<unknown> };
+  const secrets = new sm.SecretsManagerClient({}) as { send: (c: unknown) => Promise<{ SecretString?: string }> };
+  // The card is read before the ledger records the release: a card with no security code (no session from
+  // card-session.sh) is refused without using up the grant or BK's approval (Fable, Dec 3, 2026).
+  let card: CardSecret | null = null;
+  const ready = async (slot: Slot): Promise<string | null> => {
+    const secret = await secrets.send(new sm.GetSecretValueCommand({ SecretId: `wyfn/card/${slot}` }));
+    const c = JSON.parse(secret.SecretString ?? '{}') as CardSecret;
+    if (!c.number) return `no card stored for ${slot}`;
+    if (!c.cvv) c.cvv = await sessionCvv(db, ddb, slot);
+    if (!c.cvv) return `no security code session for ${slot}: run card-session.sh`;
+    card = c;
+    return null;
+  };
   let decision;
   try {
-    decision = await decide(event?.grant, await loadConfig(db, ddb), dynamoLedger(db, ddb), new Date());
+    decision = await decide(event?.grant, await loadConfig(db, ddb), dynamoLedger(db, ddb), new Date(), ready);
   } catch (err) {
     console.log(JSON.stringify({ decision: 'refused', why: 'release function error', error: err instanceof Error ? err.name : 'error' }));
     return { ok: false, why: 'release function error' };
@@ -83,10 +103,7 @@ export async function handler(event: { grant?: unknown }): Promise<{ ok: boolean
     return { ok: false, why: decision.why };
   }
   const g = decision.claims;
-  const secrets = new sm.SecretsManagerClient({}) as { send: (c: unknown) => Promise<{ SecretString?: string }> };
-  const secret = await secrets.send(new sm.GetSecretValueCommand({ SecretId: `wyfn/card/${g.slot}` }));
-  const card = JSON.parse(secret.SecretString ?? '{}') as CardSecret;
-  if (!card.cvv) card.cvv = await sessionCvv(db, ddb, g.slot);
+  if (!card) return { ok: false, why: 'release function error' };
   console.log(JSON.stringify({ decision: 'released', ref: g.ref, slot: g.slot, cents: g.amountCents, attempt: g.attempt, jti: g.jti.slice(0, 6), authority: g.authority }));
   return { ok: true, card };
 }

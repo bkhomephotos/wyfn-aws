@@ -52,8 +52,23 @@ const nyParts = (now: Date) => {
   return { day: `${g('year')}-${g('month')}-${g('day')}`, hour: g('hour') === '24' ? '00' : g('hour'), minute: g('minute') };
 };
 
+/** The attended pilot's daily cap: a rule here, not only a setting (Fable, Dec 3, 2026). */
+export const PILOT_DAY_CENTS = 20_000;
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Problems with the stored settings: any one refuses every grant. Every switch must be there and be a real true or
+ * false: the settings are pasted by hand (BK-SETUP 11), and a missing or misspelt "attended" or "hours" must never
+ * read as off (Fable, Dec 3, 2026: a config without them released a card for an automatic grant at 3 AM).
+ */
 export function configProblems(c: ReleaseConfig): string[] {
   const p: string[] = [];
+  for (const k of ['killSwitch', 'attended', 'acceptTestGrants'] as const) if (typeof c[k] !== 'boolean') p.push(`${k} must be true or false`);
+  if (c.hours !== null && !(c.hours && typeof c.hours === 'object' && HHMM.test(String(c.hours.start)) && HHMM.test(String(c.hours.end)) && c.hours.start < c.hours.end)) p.push('hours must be null or HH:MM with start before end');
+  for (const slot of ['debit', 'chase'] as const) if (typeof c.slots?.[slot]?.enabled !== 'boolean') p.push(`slots.${slot}.enabled must be true or false`);
+  if (!Array.isArray(c.passkeys)) p.push('passkeys must be a list');
+  if (!c.rp || typeof c.rp.origin !== 'string' || typeof c.rp.rpId !== 'string') p.push('rp must name the origin and rpId');
+  if (c.attended === true && c.perDayCents > PILOT_DAY_CENTS) p.push(`attended (the pilot) caps perDayCents at ${PILOT_DAY_CENTS}`);
   if (!Number.isInteger(c.normalMaxCents) || c.normalMaxCents < 0 || c.normalMaxCents > AUTOMATIC_CEILING_CENTS) p.push('normalMaxCents out of range');
   if (!Number.isInteger(c.perHour) || c.perHour < 0 || c.perHour > 30) p.push('perHour out of range');
   if (!Number.isInteger(c.perDayCents) || c.perDayCents < 0 || c.perDayCents > 500_000) p.push('perDayCents out of range');
@@ -61,7 +76,11 @@ export function configProblems(c: ReleaseConfig): string[] {
   return p;
 }
 
-export async function decide(token: unknown, c: ReleaseConfig, ledger: Ledger, now: Date): Promise<Decision> {
+/**
+ * `ready`: asked after every rule passed and before the ledger records anything, whether the card can actually be
+ * handed over (its security code is there); its "no" refuses without using up the grant or the approval.
+ */
+export async function decide(token: unknown, c: ReleaseConfig, ledger: Ledger, now: Date, ready: (slot: Slot) => Promise<string | null> = async () => null): Promise<Decision> {
   const problems = configProblems(c);
   if (problems.length) return { ok: false, why: `release config invalid: ${problems.join('; ')}` };
   if (c.killSwitch) return { ok: false, why: 'kill switch is on' };
@@ -92,6 +111,8 @@ export async function decide(token: unknown, c: ReleaseConfig, ledger: Ledger, n
     const t = `${ny.hour}:${ny.minute}`;
     if (t < c.hours.start || t >= c.hours.end) return { ok: false, why: 'outside payment hours' };
   }
+  const notReady = await ready(g.slot);
+  if (notReady) return { ok: false, why: notReady };
   const recorded = await ledger.record({ jti: g.jti, approvalId, hourKey: `${ny.day}T${ny.hour}`, dayKey: ny.day, amountCents: g.amountCents, perHour: c.perHour, perDayCents: c.perDayCents, slot: g.slot, ref: g.ref, at: now.toISOString() });
   if (!recorded.ok) return { ok: false, why: recorded.why };
   return { ok: true, claims: g };
