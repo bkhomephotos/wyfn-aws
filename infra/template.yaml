@@ -196,6 +196,8 @@ Resources:
       # any fails the create (Nov 22, 2026). Nothing else in this account runs Lambda, so the quota of 10 is the cap for
       # now. When AWS raises the quota, put back ReservedConcurrentExecutions: 2.
       Environment: { Variables: { LEDGER_TABLE: wyfn-release } }
+      # The real code is uploaded by BK from a reviewed build (npm run build:release; BK-SETUP section 11), not from
+      # here: never change this Code line, or a stack update would put the placeholder back over the uploaded code.
       Code: { ZipFile: "exports.handler = async () => ({ ok: false, why: 'not deployed: upload the reviewed release build' });" }
   ReleaseInvoke: { Type: AWS::Lambda::Permission, Properties: { FunctionName: !Ref ReleaseFunction, Action: lambda:InvokeFunction, Principal: !GetAtt WorkerRole.Arn } }
 
