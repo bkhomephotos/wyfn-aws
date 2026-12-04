@@ -7,6 +7,6 @@ The dedicated AWS account for WY Filing Notices' filing worker and card release.
 - Backups: `BackupBucket` holds the site's hourly encrypted copies (wyfilingnotices `netlify/lib/backup.ts`). Versioned, every version locked 35 days (Object Lock, governance), TLS only. The site's user `SiteBackupUser` may only PutObject under `v1/`: no read, list or delete. Files are encrypted on the site to BK's backup public key; only his private key, kept offline, opens them (`npm run backup-restore` in the site repo).
 - `release/`: the release function (built for Lambda with `npm run build:release` into `dist/release/handler.js`; uploaded by BK, see the site's BK-SETUP section 11). `decide.ts` is the decision (kill switch, grant signature and life, single use, slot switches, $65.00 automatic ceiling, attended mode, BK's passkey approvals, hours, hourly and daily caps); `handler.ts` is the Lambda wrapper. `grantSpec.ts` is byte for byte the site's.
 - `alerts/parse.ts`: card alert emails matched against this account's own release log; unmatched turns the kill switch on.
-- `scripts/card-provision.sh`, `scripts/card-session.sh`: BK stores a card, or a session security code, from AWS CloudShell. Values never touch Claude, GitHub, logs or chat.
+- `scripts/card-provision.sh`, `scripts/card-session.sh`: BK stores a card, or its security code (for 1 to 12 hours, `keep` with no expiry, or `stop` to remove it), from AWS CloudShell. Values never touch Claude, GitHub, logs or chat.
 
     npm ci && npm test
