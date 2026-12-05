@@ -50,17 +50,45 @@ async function loadConfig(db: { send: (c: unknown) => Promise<unknown> }, ddb: R
   return { ...raw, sitePublicKey: createPublicKey({ key: Buffer.from(raw.sitePublicKeySpki, 'base64'), format: 'der', type: 'spki' }) };
 }
 
-function dynamoLedger(db: { send: (c: unknown) => Promise<unknown> }, ddb: Record<string, new (x: unknown) => unknown>): Ledger {
+/**
+ * The ledger's one DynamoDB transaction for a release, as plain data (tested without DynamoDB). Every item is
+ * conditional except the release log; any failed condition cancels the whole transaction, so nothing is recorded.
+ * The approval item (last, index 4): a first use creates `approval#<id>` with the slot it released and uses = 1, and
+ * only if it does not exist. The backup use (an approval with `backup: true`, attempt + 1, Dec 5, 2026) updates that
+ * same item to uses = 2, and only if it exists with uses = 1 and a DIFFERENT slot: one retry, on the other card, once.
+ * Items written before Dec 5, 2026 carry no slot or use count, so a backup use of them fails closed.
+ */
+export function ledgerItems(table: string, r: Parameters<Ledger['record']>[0]): unknown[] {
+  const items: unknown[] = [
+    { Put: { TableName: table, Item: { pk: { S: `jti#${r.jti}` }, ref: { S: r.ref }, slot: { S: r.slot }, cents: { N: String(r.amountCents) }, at: { S: r.at } }, ConditionExpression: 'attribute_not_exists(pk)' } },
+    { Update: { TableName: table, Key: { pk: { S: `hour#${r.hourKey}` } }, UpdateExpression: 'ADD n :one', ConditionExpression: 'attribute_not_exists(n) OR n < :max', ExpressionAttributeValues: { ':one': { N: '1' }, ':max': { N: String(r.perHour) } } } },
+    { Update: { TableName: table, Key: { pk: { S: `day#${r.dayKey}` } }, UpdateExpression: 'ADD cents :c', ConditionExpression: 'attribute_not_exists(cents) OR cents <= :room', ExpressionAttributeValues: { ':c': { N: String(r.amountCents) }, ':room': { N: String(r.perDayCents - r.amountCents) } } } },
+    // The release log the alert parser matches card alerts against, independently of the site.
+    { Put: { TableName: table, Item: { pk: { S: `release#${r.at}#${r.jti.slice(0, 8)}` }, gsi: { S: 'release' }, slot: { S: r.slot }, cents: { N: String(r.amountCents) }, at: { S: r.at }, ref: { S: r.ref } } } },
+  ];
+  if (r.approvalId && r.approvalUse === 'backup') {
+    items.push({
+      Update: {
+        TableName: table,
+        Key: { pk: { S: `approval#${r.approvalId}` } },
+        UpdateExpression: 'SET #uses = :two, #bslot = :slot, #bat = :at',
+        ConditionExpression: 'attribute_exists(pk) AND attribute_exists(#slot) AND attribute_exists(#uses) AND #uses = :one AND #slot <> :slot',
+        ExpressionAttributeNames: { '#uses': 'uses', '#slot': 'slot', '#bslot': 'backupSlot', '#bat': 'backupAt' },
+        ExpressionAttributeValues: { ':one': { N: '1' }, ':two': { N: '2' }, ':slot': { S: r.slot }, ':at': { S: r.at } },
+      },
+    });
+  } else if (r.approvalId) {
+    items.push({ Put: { TableName: table, Item: { pk: { S: `approval#${r.approvalId}` }, at: { S: r.at }, slot: { S: r.slot }, uses: { N: '1' } }, ConditionExpression: 'attribute_not_exists(pk)' } });
+  }
+  return items;
+}
+
+export function dynamoLedger(db: { send: (c: unknown) => Promise<unknown> }, ddb: Record<string, new (x: unknown) => unknown>): Ledger {
   return {
     async record(r) {
-      const items: unknown[] = [
-        { Put: { TableName: TABLE, Item: { pk: { S: `jti#${r.jti}` }, ref: { S: r.ref }, slot: { S: r.slot }, cents: { N: String(r.amountCents) }, at: { S: r.at } }, ConditionExpression: 'attribute_not_exists(pk)' } },
-        { Update: { TableName: TABLE, Key: { pk: { S: `hour#${r.hourKey}` } }, UpdateExpression: 'ADD n :one', ConditionExpression: 'attribute_not_exists(n) OR n < :max', ExpressionAttributeValues: { ':one': { N: '1' }, ':max': { N: String(r.perHour) } } } },
-        { Update: { TableName: TABLE, Key: { pk: { S: `day#${r.dayKey}` } }, UpdateExpression: 'ADD cents :c', ConditionExpression: 'attribute_not_exists(cents) OR cents <= :room', ExpressionAttributeValues: { ':c': { N: String(r.amountCents) }, ':room': { N: String(r.perDayCents - r.amountCents) } } } },
-        // The release log the alert parser matches card alerts against, independently of the site.
-        { Put: { TableName: TABLE, Item: { pk: { S: `release#${r.at}#${r.jti.slice(0, 8)}` }, gsi: { S: 'release' }, slot: { S: r.slot }, cents: { N: String(r.amountCents) }, at: { S: r.at }, ref: { S: r.ref } } } },
-      ];
-      if (r.approvalId) items.push({ Put: { TableName: TABLE, Item: { pk: { S: `approval#${r.approvalId}` }, at: { S: r.at } }, ConditionExpression: 'attribute_not_exists(pk)' } });
+      // A backup use is only ever recorded against an approval id; anything else is a bug, refused here.
+      if (r.approvalUse === 'backup' && !r.approvalId) return { ok: false, why: 'ledger write failed' };
+      const items = ledgerItems(TABLE, r);
       if (r.perDayCents - r.amountCents < 0) return { ok: false, why: 'daily limit reached' };
       try {
         await db.send(new ddb.TransactWriteItemsCommand({ TransactItems: items }));

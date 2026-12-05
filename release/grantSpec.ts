@@ -39,6 +39,12 @@ export interface ApprovalPayload {
   totalCents: number;
   attempt: number;
   scope: 'exception' | 'attended';
+  /**
+   * Also covers ONE retry of this same payment on another card (Dec 5, 2026): attempt `attempt + 1`, the same amounts,
+   * only after the first attempt was refused and settled as not charged. The release function lets the approval
+   * release a card a second time only for a different slot than its first release. Absent: one attempt, as before.
+   */
+  backup?: true;
   /** unix seconds */
   iat: number;
   exp: number;
@@ -162,13 +168,26 @@ function claimsProblem(c: GrantClaims): string | null {
   return null;
 }
 
+/**
+ * Which use of its approval a grant is: its own attempt ('first'), or the one retry on another card that an approval
+ * with `backup: true` also covers ('backup'). null when the approval covers neither.
+ */
+export function approvalUse(c: GrantClaims): 'first' | 'backup' | null {
+  const a = c.approval?.payload;
+  if (!a) return null;
+  if (a.attempt === c.attempt) return 'first';
+  if (a.backup === true && c.attempt === a.attempt + 1) return 'backup';
+  return null;
+}
+
 /** Does the signed approval authorize exactly this grant? null = yes. (The passkey signature is checked separately.) */
 export function approvalMatchesGrant(c: GrantClaims, nowS: number): string | null {
   const a = c.approval?.payload;
   if (!a) return 'no approval';
   if (a.v !== 1 || a.typ !== 'wyfn-pay-approval') return 'wrong approval type';
+  if (a.backup !== undefined && a.backup !== true) return 'bad approval';
   if (a.ref !== c.ref || a.filingId !== c.filingId || a.reportYear !== c.reportYear) return 'approval is for another filing';
-  if (a.attempt !== c.attempt) return 'approval is for another attempt';
+  if (!Number.isInteger(a.attempt) || !approvalUse(c)) return 'approval is for another attempt';
   if (a.totalCents !== c.amountCents || a.stateFeeCents !== c.stateFeeCents || a.processingFeeCents !== c.processingFeeCents) return 'approval is for another amount';
   if (a.exp <= nowS) return 'approval expired';
   if (a.iat > nowS + CLOCK_SKEW_S) return 'approval issued in the future';

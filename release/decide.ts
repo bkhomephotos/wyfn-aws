@@ -1,5 +1,5 @@
 import type { KeyObject } from 'node:crypto';
-import { approvalMatchesGrant, verifyGrant, verifyPasskeyApproval, type GrantClaims, type PasskeyKey, type Slot } from './grantSpec';
+import { approvalMatchesGrant, approvalUse, verifyGrant, verifyPasskeyApproval, type GrantClaims, type PasskeyKey, type Slot } from './grantSpec';
 
 // The release function's decision, pure. It is the only code in either account that can decrypt a card, and it
 // trusts nothing it is told: the site's grant is checked here against the site's PUBLIC key (the site cannot decrypt;
@@ -8,7 +8,8 @@ import { approvalMatchesGrant, verifyGrant, verifyPasskeyApproval, type GrantCla
 //
 // Refuses, in this order: kill switch; bad, altered, expired or over-long grant; a test-mode grant on live cards; a
 // disabled card slot; a total over Wyoming's online maximum; any automatic grant until the legal review
-// (UNATTENDED_FILING_CLEARED), and after it one over the automatic limit or in the attended pilot; an approval that is not BK's passkey over exactly this payment, or that is reused; outside payment
+// (UNATTENDED_FILING_CLEARED), and after it one over the automatic limit or in the attended pilot; an approval that is not BK's passkey over exactly this payment, or that is reused (an approval with
+// backup: true may release once more, for attempt + 1 on the OTHER card: the one retry after a refusal, Dec 5, 2026); outside payment
 // hours; a reused grant id; the hourly count or daily total reached. Only then: the card for that one slot.
 
 /** Wyoming e-files a license tax of at most $500; at 2.4% that is $512.00 at checkout. Nothing above is ever released. */
@@ -38,10 +39,11 @@ export interface ReleaseConfig {
 
 export interface Ledger {
   /**
-   * Records the release atomically, or refuses: the grant id unused, the approval id (if any) unused, this hour's count
-   * under `perHour`, today's total plus `amountCents` within `perDayCents`. All or nothing.
+   * Records the release atomically, or refuses: the grant id unused, this hour's count under `perHour`, today's total
+   * plus `amountCents` within `perDayCents`, and the approval (if any): its first use unused; its backup use only
+   * after exactly one first use, recorded for ANOTHER slot (Dec 5, 2026). All or nothing.
    */
-  record(r: { jti: string; approvalId: string | null; hourKey: string; dayKey: string; amountCents: number; perHour: number; perDayCents: number; slot: Slot; ref: string; at: string }): Promise<{ ok: true } | { ok: false; why: string }>;
+  record(r: { jti: string; approvalId: string | null; approvalUse: 'first' | 'backup' | null; hourKey: string; dayKey: string; amountCents: number; perHour: number; perDayCents: number; slot: Slot; ref: string; at: string }): Promise<{ ok: true } | { ok: false; why: string }>;
 }
 
 export type Decision = { ok: true; claims: GrantClaims } | { ok: false; why: string };
@@ -111,6 +113,7 @@ export async function decide(
   if (g.amountCents > ONLINE_MAX_TOTAL_CENTS || g.stateFeeCents > ONLINE_MAX_STATE_FEE_CENTS) return { ok: false, why: 'over Wyoming’s online maximum' };
 
   let approvalId: string | null = null;
+  let use: 'first' | 'backup' | null = null;
   if (g.authority === 'automatic') {
     if (!unattendedCleared) return { ok: false, why: 'unattended filing waits for the legal review: every payment needs BK’s approval' };
     if (c.attended) return { ok: false, why: 'attended mode: every payment needs BK’s approval' };
@@ -123,6 +126,8 @@ export async function decide(
     const bad = verifyPasskeyApproval(a, c.passkeys, c.rp);
     if (bad) return { ok: false, why: `approval: ${bad}` };
     approvalId = a.payload.id;
+    use = approvalUse(g);
+    if (!use) return { ok: false, why: 'approval is for another attempt' };
   }
 
   const ny = nyParts(now);
@@ -132,7 +137,7 @@ export async function decide(
   }
   const notReady = await ready(g.slot);
   if (notReady) return { ok: false, why: notReady };
-  const recorded = await ledger.record({ jti: g.jti, approvalId, hourKey: `${ny.day}T${ny.hour}`, dayKey: ny.day, amountCents: g.amountCents, perHour: c.perHour, perDayCents: c.perDayCents, slot: g.slot, ref: g.ref, at: now.toISOString() });
+  const recorded = await ledger.record({ jti: g.jti, approvalId, approvalUse: use, hourKey: `${ny.day}T${ny.hour}`, dayKey: ny.day, amountCents: g.amountCents, perHour: c.perHour, perDayCents: c.perDayCents, slot: g.slot, ref: g.ref, at: now.toISOString() });
   if (!recorded.ok) return { ok: false, why: recorded.why };
   return { ok: true, claims: g };
 }
@@ -140,17 +145,21 @@ export async function decide(
 /** In-memory ledger with the same all-or-nothing rules, for tests. */
 export class MemoryLedger implements Ledger {
   jtis = new Set<string>();
-  approvals = new Set<string>();
+  /** Approval id → the slot of its first release and how many releases it made (1, or 2 with its backup use). */
+  approvals = new Map<string, { slot: Slot; uses: number }>();
   hours = new Map<string, number>();
   days = new Map<string, number>();
   releases: { jti: string; slot: Slot; amountCents: number; at: string; ref: string }[] = [];
   async record(r: Parameters<Ledger['record']>[0]): Promise<{ ok: true } | { ok: false; why: string }> {
     if (this.jtis.has(r.jti)) return { ok: false, why: 'grant already used' };
-    if (r.approvalId && this.approvals.has(r.approvalId)) return { ok: false, why: 'approval already used' };
+    if (r.approvalId) {
+      const seen = this.approvals.get(r.approvalId);
+      if (r.approvalUse === 'backup' ? !seen || seen.uses !== 1 || seen.slot === r.slot : seen) return { ok: false, why: 'approval already used' };
+    }
     if ((this.hours.get(r.hourKey) ?? 0) + 1 > r.perHour) return { ok: false, why: 'hourly limit reached' };
     if ((this.days.get(r.dayKey) ?? 0) + r.amountCents > r.perDayCents) return { ok: false, why: 'daily limit reached' };
     this.jtis.add(r.jti);
-    if (r.approvalId) this.approvals.add(r.approvalId);
+    if (r.approvalId) this.approvals.set(r.approvalId, r.approvalUse === 'backup' ? { ...this.approvals.get(r.approvalId)!, uses: 2 } : { slot: r.slot, uses: 1 });
     this.hours.set(r.hourKey, (this.hours.get(r.hourKey) ?? 0) + 1);
     this.days.set(r.dayKey, (this.days.get(r.dayKey) ?? 0) + r.amountCents);
     this.releases.push({ jti: r.jti, slot: r.slot, amountCents: r.amountCents, at: r.at, ref: r.ref });
