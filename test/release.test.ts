@@ -145,7 +145,7 @@ test('settings pasted with a switch missing or misspelt refuse every grant; the 
     assert.equal(r.ok, false, JSON.stringify(broken));
     assert.match(r.ok ? '' : r.why, /^release config invalid/);
   }
-  assert.match(configProblems(cfg({ attended: true, perDayCents: 20_001 }), true).join(), /caps perDayCents at 20000/);
+  assert.match(configProblems(cfg({ attended: true, perDayCents: 100_001 }), true).join(), /caps perDayCents at 100000/);
   assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 20_000 }), true), []);
   assert.deepEqual(configProblems(cfg({ hours: null }), true), [], 'null hours is a deliberate choice, not a missing one');
 });
