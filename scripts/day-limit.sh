@@ -21,7 +21,7 @@ dollars="$1"
 dollars=$((10#$dollars))
 if (( dollars > 1000 )); then
   code=$(aws lambda get-function --function-name wyfn-release --query 'Configuration.CodeSha256' --output text 2>/dev/null || true)
-  [[ "$code" != "$OLD_CODE" ]] || { echo "The card function is still the Dec 5 code (\$1,000 a day at most). Upload release.zip first (BK-SETUP 13, step 1)."; exit 1; }
+  [[ "$code" != "$OLD_CODE" ]] || { echo "The card function is still the Dec 5 code (\$1,000 a day at most). Put the new code on first: bash scripts/update-card-function.sh (BK-SETUP 13)."; exit 1; }
 fi
 new=$(printf '%s' "$cur" | jq -c --argjson c $((dollars * 100)) '.perDayCents = $c')
 vals=$(jq -n --arg b "$new" --arg old "$cur" '{":b":{"S":$b},":old":{"S":$old}}')
