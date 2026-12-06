@@ -63,8 +63,9 @@ const nyParts = (now: Date) => {
 export const UNATTENDED_FILING_CLEARED = false;
 
 /** The attended pilot's daily ceiling: a rule here, not only a setting (Fable, Dec 3, 2026). $200 until Dec 5, 2026,
- *  then $1,000 (BK); the daily limit itself is perDayCents in the config item. */
-export const PILOT_DAY_CENTS = 100_000;
+ *  then $1,000 (BK), then $5,000 from Dec 6, 2026 (BK: the backlog; every payment still needs his passkey approval,
+ *  checked here); the daily limit itself is perDayCents in the config item (scripts/day-limit.sh). */
+export const PILOT_DAY_CENTS = 500_000;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /**

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { configProblems, decide, MemoryLedger, UNATTENDED_FILING_CLEARED, type ReleaseConfig } from '../release/decide';
+import { configProblems, decide, MemoryLedger, PILOT_DAY_CENTS, UNATTENDED_FILING_CLEARED, type ReleaseConfig } from '../release/decide';
 import { approvalChallenge, signGrant, type ApprovalPayload, type GrantClaims, type SignedApproval } from '../release/grantSpec';
 import { matchRelease, parseAlert } from '../alerts/parse';
 import { ledgerItems } from '../release/handler';
@@ -140,13 +140,17 @@ test('alert parser: a charge that matches a release here is matched; anything el
   assert.equal(parseAlert('someone@example.com', 'x', 'A charge of $61.44 ending in 1111'), null, 'not an issuer: ignored');
 });
 
-test('settings pasted with a switch missing or misspelt refuse every grant; the pilot’s $200 a day is a rule', async () => {
+test('settings pasted with a switch missing or misspelt refuse every grant; the pilot’s $5,000 a day is a rule', async () => {
   for (const broken of [{ attended: undefined }, { killSwitch: undefined }, { hours: undefined }, { acceptTestGrants: 'no' }, { slots: { debit: { enabled: true } } }]) {
     const r = await run(tok(claims({ jti: jti() })), cfg(broken as unknown as Partial<ReleaseConfig>));
     assert.equal(r.ok, false, JSON.stringify(broken));
     assert.match(r.ok ? '' : r.why, /^release config invalid/);
   }
-  assert.match(configProblems(cfg({ attended: true, perDayCents: 100_001 }), true).join(), /caps perDayCents at 100000/);
+  // $5,000 a day since Dec 6, 2026 (BK): the pilot's ceiling is now the hard ceiling, so the range check names it.
+  assert.equal(PILOT_DAY_CENTS, 500_000);
+  assert.match(configProblems(cfg({ attended: true, perDayCents: 500_001 }), true).join(), /caps perDayCents at 500000/);
+  assert.match(configProblems(cfg({ attended: true, perDayCents: 500_001 }), true).join(), /perDayCents out of range/);
+  assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 300_000 }), true), [], 'up to $5,000 a day in the pilot (BK, Dec 6, 2026)');
   assert.deepEqual(configProblems(cfg({ attended: true, perDayCents: 20_000 }), true), []);
   assert.deepEqual(configProblems(cfg({ hours: null }), true), [], 'null hours is a deliberate choice, not a missing one');
 });
