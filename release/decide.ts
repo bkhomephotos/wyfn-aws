@@ -41,7 +41,7 @@ export interface Ledger {
   /**
    * Records the release atomically, or refuses: the grant id unused, this hour's count under `perHour`, today's total
    * plus `amountCents` within `perDayCents`, and the approval (if any): its first use unused; its backup use only
-   * after exactly one first use, recorded for ANOTHER slot (Dec 5, 2026). All or nothing.
+   * after exactly one first use (Dec 5, 2026; for another slot only until Dec 7, 2026, on either card since). All or nothing.
    */
   record(r: { jti: string; approvalId: string | null; approvalUse: 'first' | 'backup' | null; hourKey: string; dayKey: string; amountCents: number; perHour: number; perDayCents: number; slot: Slot; ref: string; at: string }): Promise<{ ok: true } | { ok: false; why: string }>;
 }
