@@ -55,7 +55,10 @@ async function loadConfig(db: { send: (c: unknown) => Promise<unknown> }, ddb: R
  * conditional except the release log; any failed condition cancels the whole transaction, so nothing is recorded.
  * The approval item (last, index 4): a first use creates `approval#<id>` with the slot it released and uses = 1, and
  * only if it does not exist. The backup use (an approval with `backup: true`, attempt + 1, Dec 5, 2026) updates that
- * same item to uses = 2, and only if it exists with uses = 1 and a DIFFERENT slot: one retry, on the other card, once.
+ * same item to uses = 2, and only if it exists with uses = 1: one retry, once. Until Dec 7, 2026 only on a DIFFERENT
+ * slot; since then on either card (BK: a card refused by its bank's fraud check or out of credit, the filing settled as
+ * not charged from Wyoming's record, shouldn't need his approval again for the same card). Still at most two releases
+ * per approval, as before.
  * Items written before Dec 5, 2026 carry no slot or use count, so a backup use of them fails closed.
  */
 export function ledgerItems(table: string, r: Parameters<Ledger['record']>[0]): unknown[] {
@@ -72,7 +75,7 @@ export function ledgerItems(table: string, r: Parameters<Ledger['record']>[0]): 
         TableName: table,
         Key: { pk: { S: `approval#${r.approvalId}` } },
         UpdateExpression: 'SET #uses = :two, #bslot = :slot, #bat = :at',
-        ConditionExpression: 'attribute_exists(pk) AND attribute_exists(#slot) AND attribute_exists(#uses) AND #uses = :one AND #slot <> :slot',
+        ConditionExpression: 'attribute_exists(pk) AND attribute_exists(#slot) AND attribute_exists(#uses) AND #uses = :one',
         ExpressionAttributeNames: { '#uses': 'uses', '#slot': 'slot', '#bslot': 'backupSlot', '#bat': 'backupAt' },
         ExpressionAttributeValues: { ':one': { N: '1' }, ':two': { N: '2' }, ':slot': { S: r.slot }, ':at': { S: r.at } },
       },

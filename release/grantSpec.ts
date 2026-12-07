@@ -40,9 +40,9 @@ export interface ApprovalPayload {
   attempt: number;
   scope: 'exception' | 'attended';
   /**
-   * Also covers ONE retry of this same payment on another card (Dec 5, 2026): attempt `attempt + 1`, the same amounts,
-   * only after the first attempt was refused and settled as not charged. The release function lets the approval
-   * release a card a second time only for a different slot than its first release. Absent: one attempt, as before.
+   * Also covers ONE retry of this same payment (Dec 5, 2026): attempt `attempt + 1`, the same amounts, only after the
+   * first attempt was refused and settled as not charged. The release function lets the approval release a card a
+   * second time, once: on either card since Dec 7, 2026 (on the other card only before). Absent: one attempt, as before.
    */
   backup?: true;
   /** unix seconds */
@@ -169,8 +169,8 @@ function claimsProblem(c: GrantClaims): string | null {
 }
 
 /**
- * Which use of its approval a grant is: its own attempt ('first'), or the one retry on another card that an approval
- * with `backup: true` also covers ('backup'). null when the approval covers neither.
+ * Which use of its approval a grant is: its own attempt ('first'), or the one retry that an approval with
+ * `backup: true` also covers ('backup'). null when the approval covers neither.
  */
 export function approvalUse(c: GrantClaims): 'first' | 'backup' | null {
   const a = c.approval?.payload;

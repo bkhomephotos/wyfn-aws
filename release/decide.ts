@@ -155,7 +155,8 @@ export class MemoryLedger implements Ledger {
     if (this.jtis.has(r.jti)) return { ok: false, why: 'grant already used' };
     if (r.approvalId) {
       const seen = this.approvals.get(r.approvalId);
-      if (r.approvalUse === 'backup' ? !seen || seen.uses !== 1 || seen.slot === r.slot : seen) return { ok: false, why: 'approval already used' };
+      // The backup use: once, after exactly one first use, on either card (Dec 7, 2026; the other card only before).
+      if (r.approvalUse === 'backup' ? !seen || seen.uses !== 1 : seen) return { ok: false, why: 'approval already used' };
     }
     if ((this.hours.get(r.hourKey) ?? 0) + 1 > r.perHour) return { ok: false, why: 'hourly limit reached' };
     if ((this.days.get(r.dayKey) ?? 0) + r.amountCents > r.perDayCents) return { ok: false, why: 'daily limit reached' };

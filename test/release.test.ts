@@ -178,7 +178,7 @@ test('until the legal review, every automatic grant is refused and the settings 
   assert.match(configProblems(cfg()).join(), /attended must be true/);
 });
 
-test('one approval may cover one retry on the OTHER card (backup: true, Dec 5, 2026): attempt + 1, a different slot, once', async () => {
+test('one approval may cover one retry (backup: true, Dec 5, 2026): attempt + 1, on either card since Dec 7, once', async () => {
   const l = new MemoryLedger();
   const c = cfg({ attended: true, perDayCents: 100_000 });
   const pay = { amountCents: 6_144, stateFeeCents: 6_000, processingFeeCents: 144, authority: 'approval' as const };
@@ -186,12 +186,18 @@ test('one approval may cover one retry on the OTHER card (backup: true, Dec 5, 2
   // The backup use before any first use: refused (nothing to retry).
   assert.deepEqual(await run(tok(claims({ ...pay, approval: a, attempt: 2, slot: 'debit' })), c, l), { ok: false, why: 'approval already used' });
   assert.equal((await run(tok(claims({ ...pay, approval: a, attempt: 1, slot: 'chase' })), c, l)).ok, true, 'first use, on Chase');
-  // The retry on the SAME card is refused; attempt 3 is refused; a second first use is refused.
-  assert.deepEqual(await run(tok(claims({ ...pay, approval: a, attempt: 2, slot: 'chase' })), c, l), { ok: false, why: 'approval already used' });
+  // Attempt 3 is refused; a second first use is refused.
   assert.deepEqual(await run(tok(claims({ ...pay, approval: a, attempt: 3, slot: 'debit' })), c, l), { ok: false, why: 'approval is for another attempt' });
   assert.deepEqual(await run(tok(claims({ ...pay, approval: a, attempt: 1, slot: 'debit' })), c, l), { ok: false, why: 'approval already used' });
   assert.equal((await run(tok(claims({ ...pay, approval: a, attempt: 2, slot: 'debit' })), c, l)).ok, true, 'the one retry, on the debit card');
   assert.deepEqual(await run(tok(claims({ ...pay, approval: a, attempt: 2, slot: 'debit' })), c, l), { ok: false, why: 'approval already used' }, 'and only once');
+  assert.deepEqual(await run(tok(claims({ ...pay, approval: a, attempt: 2, slot: 'chase' })), c, l), { ok: false, why: 'approval already used' }, 'on no card a second time');
+  // The retry on the SAME card (Dec 7, 2026): allowed, once.
+  const same = approved({ id: `ap_${'f'.repeat(22)}`, stateFeeCents: 6_000, processingFeeCents: 144, totalCents: 6_144, scope: 'attended', backup: true });
+  assert.equal((await run(tok(claims({ ...pay, approval: same, attempt: 1, slot: 'debit' })), c, l)).ok, true, 'first use, on debit');
+  assert.equal((await run(tok(claims({ ...pay, approval: same, attempt: 2, slot: 'debit' })), c, l)).ok, true, 'the one retry, on debit again');
+  assert.deepEqual(await run(tok(claims({ ...pay, approval: same, attempt: 2, slot: 'debit' })), c, l), { ok: false, why: 'approval already used' }, 'only once');
+  assert.deepEqual(await run(tok(claims({ ...pay, approval: same, attempt: 2, slot: 'chase' })), c, l), { ok: false, why: 'approval already used' }, 'never a third release');
   // Without backup: true, attempt 2 is never covered, as before.
   const plain = approved({ id: `ap_${'c'.repeat(22)}`, stateFeeCents: 6_000, processingFeeCents: 144, totalCents: 6_144, scope: 'attended' });
   assert.equal((await run(tok(claims({ ...pay, approval: plain, attempt: 1, slot: 'chase' })), c, l)).ok, true);
@@ -205,7 +211,7 @@ test('one approval may cover one retry on the OTHER card (backup: true, Dec 5, 2
   assert.deepEqual(await run(tok(claims({ amountCents: 6_145, stateFeeCents: 6_001, processingFeeCents: 144, authority: 'approval', approval: b2, attempt: 2, slot: 'debit' })), c, l), { ok: false, why: 'approval is for another amount' });
 });
 
-test('the DynamoDB ledger: a first use creates the approval item with its slot; the backup use updates it only for another slot, once', () => {
+test('the DynamoDB ledger: a first use creates the approval item with its slot; the backup use updates it once, on either card (Dec 7, 2026)', () => {
   const base = { jti: 'J'.repeat(22), hourKey: '2026-12-05T02', dayKey: '2026-12-05', amountCents: 6_144, perHour: 10, perDayCents: 100_000, ref: 'WY-ABCDEFGH', at: '2026-12-05T07:11:00.000Z' };
   const none = ledgerItems('t', { ...base, approvalId: null, approvalUse: null, slot: 'chase' }) as Record<string, Record<string, unknown>>[];
   assert.equal(none.length, 4, 'no approval item for an automatic grant');
@@ -217,7 +223,7 @@ test('the DynamoDB ledger: a first use creates the approval item with its slot; 
       TableName: 't',
       Key: { pk: { S: 'approval#ap_x' } },
       UpdateExpression: 'SET #uses = :two, #bslot = :slot, #bat = :at',
-      ConditionExpression: 'attribute_exists(pk) AND attribute_exists(#slot) AND attribute_exists(#uses) AND #uses = :one AND #slot <> :slot',
+      ConditionExpression: 'attribute_exists(pk) AND attribute_exists(#slot) AND attribute_exists(#uses) AND #uses = :one',
       ExpressionAttributeNames: { '#uses': 'uses', '#slot': 'slot', '#bslot': 'backupSlot', '#bat': 'backupAt' },
       ExpressionAttributeValues: { ':one': { N: '1' }, ':two': { N: '2' }, ':slot': { S: 'debit' }, ':at': { S: base.at } },
     },
